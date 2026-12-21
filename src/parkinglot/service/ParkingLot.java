@@ -77,4 +77,66 @@ public class ParkingLot {
         return ticket;                                                            // give the ticket back to the caller
     }
 
+    /** A vehicle leaves: calculate the fee, free the spot, store the visit in history. */
+    public synchronized Ticket exit(String ticketId) throws ParkingException {
+        Ticket ticket = activeTickets.get(ticketId);                              // find the ticket by id
+        if (ticket == null) {                                                     // no such active ticket
+            throw new ParkingException("Invalid ticket: " + ticketId);            // refuse
+        }
+        LocalDateTime now = LocalDateTime.now(clock);                             // current time from our clock
+        Duration stayed = Duration.between(ticket.getEntryTime(), now);           // how long they stayed
+        double fee = pricing.calculateFee(ticket.getVehicle().getType(), stayed); // ask the pricing strategy for the fee
+
+        ticket.getSpot().unpark();                                                // free the spot
+        ticket.close(now, fee);                                                   // finish the ticket
+        activeTickets.remove(ticketId);                                           // it is no longer active
+        insidePlates.remove(ticket.getVehicle().getLicensePlate());               // plate is no longer inside
+        history.add(ticket);                                                      // keep it for reports
+        return ticket;                                                            // return it so the caller can show the fee
+    }
+
+    /** Best fit: the SMALLEST free spot that fits; if tied, the lowest floor. Written with a stream. */
+    private Optional<ParkingSpot> findSpot(Vehicle vehicle) {                     // Optional = "maybe there is a spot, maybe not"
+        return spots.stream()                                                     // look at all spots one by one
+                .filter(s -> s.canFit(vehicle))                                   // keep only free spots that fit this vehicle
+                .min(Comparator.comparing(ParkingSpot::getType)                   // pick the smallest spot type...
+                        .thenComparing(ParkingSpot::getFloor));                   // ...and on a tie the lowest floor
+    }
+
+    // ------------------------------------------------------------------ reports
+
+    /** How many free spots of each type. */
+    public synchronized Map<VehicleType, Long> getFreeSpots() {
+        Map<VehicleType, Long> result = new EnumMap<>(VehicleType.class);         // a map that keeps BIKE, CAR, TRUCK in order
+        for (VehicleType t : VehicleType.values()) {                              // go through each type
+            result.put(t, spots.stream().filter(s -> s.getType() == t && s.isFree()).count());   // count free spots of that type
+        }
+        return result;                                                            // e.g. {BIKE=1, CAR=5, TRUCK=0}
+    }
+
+    /** Total money earned from all finished visits. */
+    public synchronized double totalRevenue() {
+        return history.stream().mapToDouble(Ticket::getFee).sum();                // take each ticket's fee and add them up
+    }
+
+    /** Money earned per vehicle type. */
+    public synchronized Map<VehicleType, Double> revenueByType() {
+        return history.stream().collect(Collectors.groupingBy(                    // group tickets into buckets...
+                t -> t.getVehicle().getType(),                                    // ...by vehicle type
+                () -> new EnumMap<>(VehicleType.class),                           // keep the buckets in enum order
+                Collectors.summingDouble(Ticket::getFee)));                       // add up the fees inside each bucket
+    }
+
+    public synchronized List<Ticket> getActiveTickets() {                         // vehicles currently inside
+        return List.copyOf(activeTickets.values());                               // a read-only copy
+    }
+
+    public synchronized List<Ticket> getHistory() {                               // all finished visits
+        return Collections.unmodifiableList(new ArrayList<>(history));            // a read-only copy
+    }
+
+    public String getName() {                                                     // name of the lot
+        return name;
+    }
+}
 
